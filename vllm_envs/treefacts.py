@@ -1,11 +1,11 @@
-"""Named facts about a vLLM working tree, computed once per sync.
+"""Named facts about a vLLM working tree and selected build profile.
 
 Every probe of "what does this vLLM commit look like" lives here, so all
 consumers (venv/build keys, DeepEP, KV connectors, hooks, `ve status`,
-`ve rules`) agree. Facts read working-tree files only (syncs operate on the
-checkout) and are evaluated lazily. Each fact records its detector, the
-upstream change that introduced what it detects, and what it gates; `ve rules`
-prints them.
+`ve rules`) agree. Tree facts are evaluated lazily; the compute stack also
+includes the explicit user override, when set. Each fact records its detector,
+the upstream change that introduced what it detects, and what it gates;
+`ve rules` prints them.
 """
 
 from __future__ import annotations
@@ -106,10 +106,14 @@ def wheel_paths(setup_source: str) -> tuple[tuple[str, ...], tuple[str, ...]]:
 
 
 class TreeFacts:
-    def __init__(self, root: Path, platform: str, machine: str | None = None):
+    def __init__(
+        self, root: Path, platform: str, compute_stack: str | None,
+        machine: str | None = None,
+    ):
         self.root = Path(root)
         self.platform = platform
         self.machine = machine or host_platform.machine()
+        self.config_compute_stack = compute_stack
 
     def context(self, files=()) -> rules.Context:
         return rules.Context(self.platform, self, tuple(files))
@@ -238,12 +242,37 @@ class TreeFacts:
     def _ep_script(self) -> str:
         return self._read(EP_INSTALLER)
 
+    # TODO: Resolve these Docker ARGs from the platform-specific Dockerfile
+    # instead of the generated docker/versions.json.
     def _docker_variable(self, name: str) -> str | None:
         try:
             value = json.loads(self._read("docker/versions.json"))
             return str(value["variable"][name]["default"])
-        except (KeyError, TypeError, json.JSONDecodeError):
+        except (OSError, KeyError, TypeError, json.JSONDecodeError):
             return None
+
+    @fact(
+        detects=("explicit compute-stack override; cpu for CPU; "
+                 "docker/versions.json CUDA_VERSION for CUDA; otherwise unknown"),
+        since="9e078d05825 (#31492, 2026-01-17)",
+        gates="compute stack, venv base key, precompiled wheel variant, rules",
+    )
+    def compute_stack(self) -> str | None:
+        """Return the selected compute-stack value, if config or tree identifies it."""
+        if self.config_compute_stack and self.config_compute_stack != "auto":
+            return self.config_compute_stack
+
+        if self.platform == "cpu":
+            return "cpu"
+
+        if self.platform == "cuda":
+            version = self._docker_variable("CUDA_VERSION")
+            match = re.fullmatch(
+                r"\s*(\d+)\.(\d+)(?:\.\d+)*\s*", version or ""
+            )
+            if match:
+                return f"cu{match.group(1)}{match.group(2)}"
+        return None
 
     @fact(detects="docker/versions.json DEEPEP_COMMIT_HASH, else installer "
                   "${DEEPEP_COMMIT_HASH:-...}",
@@ -327,7 +356,7 @@ _SCOPE: ContextVar[dict | None] = ContextVar("treefacts_scope", default=None)
 
 @contextmanager
 def scope():
-    """Share one TreeFacts per (tree, platform) for the duration of a sync."""
+    """Share TreeFacts instances for the duration of a sync."""
     if _SCOPE.get() is not None:
         yield
         return
@@ -338,11 +367,14 @@ def scope():
         _SCOPE.reset(token)
 
 
-def facts_for(root: Path, platform: str) -> TreeFacts:
+def facts_for(
+    root: Path, platform: str, compute_stack: str | None,
+) -> TreeFacts:
+    """Get facts for a tree, platform and compute-stack override."""
     cache = _SCOPE.get()
     if cache is None:
-        return TreeFacts(root, platform)
-    key = (str(Path(root).resolve()), platform)
+        return TreeFacts(root, platform, compute_stack)
+    key = (str(Path(root).resolve()), platform, compute_stack)
     if key not in cache:
-        cache[key] = TreeFacts(root, platform)
+        cache[key] = TreeFacts(root, platform, compute_stack)
     return cache[key]

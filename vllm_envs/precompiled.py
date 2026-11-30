@@ -26,9 +26,8 @@ from urllib.parse import unquote, urljoin
 
 from .config import Config
 from .extprojects import user_overrides
-from .hashing import build_paths_dirty, cuda_version
+from .hashing import build_paths_dirty, facts_for_config, require_compute_stack
 from .log import say
-from .sitepkgs import torch_cuda_major
 from .store import touch_last_used, write_meta
 from .treefacts import (  # noqa: F401 (defaults re-exported)
     DEFAULT_BLOCKING_PATHS,
@@ -38,7 +37,6 @@ from .treefacts import (  # noqa: F401 (defaults re-exported)
 from .util import atomic_write_text, git, run
 
 WHEELS_BASE = "https://wheels.vllm.ai/"
-CUDA_VARIANTS = {"12": "cu129", "13": "cu130"}
 UPSTREAMS = ("origin/main", "upstream/main", "main")
 SEARCH_BEHIND = 300  # main commits older than the merge-base to consider
 SEARCH_AHEAD = 2000  # bounds the scan for long-lived branches
@@ -220,13 +218,6 @@ def find_matches(root: Path, paths: tuple[str, ...] | None = None) -> Lookup:
 # --------------------------------------------------------------------------
 
 
-def _variant(platform: str, venv: Path | None = None) -> str | None:
-    if platform != "cuda":
-        return None
-    major = (torch_cuda_major(venv) if venv else None) or cuda_version().split(".")[0]
-    return CUDA_VARIANTS.get(major)
-
-
 def _verify_wheel(path: Path) -> None:
     """A truncated or corrupt download must not be published permanently."""
     with zipfile.ZipFile(path) as zf:
@@ -246,6 +237,8 @@ def _probe(commit: str, variant: str, arch: str) -> tuple[str, str | None]:
 
     Only the variant directory is used: like vLLM, never fall back to the
     root wheel, whose CUDA compatibility cannot be verified."""
+    # TODO: Add ROCm routing (/rocm/<commit>/<variant>) and map compute_stack
+    # to the published vLLM wheel variant.
     repo_url = f"{WHEELS_BASE}{commit}/{variant}/vllm/"
     try:
         meta = _fetch_metadata(f"{repo_url}metadata.json")
@@ -289,12 +282,10 @@ def lookup(cfg: Config, root: Path, *, use_index: bool = True,
     The index maps identity+variant+arch to a known wheel (valid forever:
     identical sources) and memoizes unpublished commits for NEGATIVE_TTL_S,
     since publication lags main and those commits gain wheels later."""
+    facts = facts_for_config(root, cfg)
     look = find_matches(root, paths)
-    look.variant = _variant(cfg.platform or "cuda", root / ".venv")
+    look.variant = require_compute_stack(facts)
     look.arch = _platform.machine()
-    if look.variant is None:
-        look.reason = "no published wheel variant for this platform/CUDA"
-        return look
     index = _load_index(cfg) if use_index or record else {"hits": {}, "misses": {}}
     key = f"{look.identity}/{look.variant}/{look.arch}"
     by_commit = {m.commit: m for m in look.matches}
@@ -376,8 +367,9 @@ def try_fetch_precompiled(cfg: Config, env_root: Path, bhash: str) -> Path | Non
         # *_SRC_DIR overrides mean the upstream wheel was not built from
         # this env's inputs — never substitute it
         return None
+    facts = facts_for_config(env_root, cfg)
     paths, _ = compiled_paths(env_root)
-    if build_paths_dirty(env_root, paths):
+    if build_paths_dirty(facts, paths):
         say(f"precompiled: uncommitted changes under {', '.join(paths)} "
             f"→ HEAD identity untrusted, building locally")
         return None

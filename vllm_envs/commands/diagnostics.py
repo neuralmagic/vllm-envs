@@ -5,7 +5,7 @@ from pathlib import Path
 
 from .. import precompiled, rules, treefacts
 from ..config import Config
-from ..hashing import detect_platform
+from ..hashing import facts_for_config
 from ..util import git
 from .common import repo_root
 
@@ -55,12 +55,14 @@ def _fact_value(root: Path, value) -> str:
 
 def cmd_rules(cfg: Config, args) -> int:
     root = repo_root(Path(args.path or Path.cwd()))
-    platform = cfg.platform or detect_platform()
-    facts = treefacts.TreeFacts(root, platform)
+    facts = facts_for_config(root, cfg)
+    platform = facts.platform
+    compute_stack = facts.compute_stack
     verdicts = rules.explain(facts, with_test=cfg.with_test)
     if args.json:
         print(json.dumps({
             "root": str(root), "platform": platform, "machine": facts.machine,
+            "compute_stack": compute_stack,
             "facts": {
                 name: {"value": json.loads(json.dumps(
                            getattr(facts, name),
@@ -74,6 +76,7 @@ def cmd_rules(cfg: Config, args) -> int:
         return 0
     head = git(["rev-parse", "--short", "HEAD"], cwd=root, check=False) or "?"
     print(f"tree:      {root} @ {head}  ({platform}, {facts.machine})")
+    print(f"Compute stack: {compute_stack}")
     print("facts:")
     width = max(map(len, treefacts.FACTS))
     for name, spec in treefacts.FACTS.items():

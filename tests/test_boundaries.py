@@ -119,7 +119,9 @@ class BoundaryCommitTest(unittest.TestCase):
             dest = Path(self.tmp.name) / rev.replace("^", "_parent")
             dest.mkdir()
             _extract(rev, dest)
-            self.trees[rev] = TreeFacts(dest, "cuda", "x86_64")
+            self.trees[rev] = TreeFacts(
+                dest, "cuda", None, "x86_64"
+            )
         return self.trees[rev]
 
     def test_boundaries(self):
@@ -142,13 +144,15 @@ class BoundaryCommitTest(unittest.TestCase):
                         patch("vllm_envs.deepep.cuda_version", return_value="13.0"):
                     run.return_value.stdout = ""
                     facts = self.facts_at(rev)
-                    bundle = resolve_extras(facts.root, "base", "venv")
+                    bundle = resolve_extras(
+                        facts, "base", "venv",
+                    )
                     self.assertEqual(bundle.deepep, facts.ep_supported)
                     if facts.ep_supported:
-                        resolve_deepep(facts.root, "venv")
+                        resolve_deepep("venv", facts)
                     else:
                         with self.assertRaises(RuntimeError):
-                            resolve_deepep(facts.root, "venv")
+                            resolve_deepep("venv", facts)
 
 
 if __name__ == "__main__":

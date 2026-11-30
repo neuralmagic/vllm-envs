@@ -4,6 +4,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from vllm_envs.extras import ExtrasResolution, _sync_kv_connectors, resolve
+from vllm_envs.treefacts import TreeFacts
 from vllm_envs.workarounds import RULES
 
 KV_PATCHES = next(r for r in RULES if r.id == "kv-installer-venv").then
@@ -21,9 +22,13 @@ class ExtrasResolutionTest(unittest.TestCase):
             requirements.write_text("nixl==1\n")
 
             with patch("vllm_envs.extras.resolve_deepep", side_effect=RuntimeError):
-                first = resolve(root, "base-key", "venv-key")
+                first = resolve(
+                    TreeFacts(root, "cuda", None), "base-key", "venv-key",
+                )
                 requirements.write_text("nixl==2\n")
-                second = resolve(root, "base-key", "venv-key")
+                second = resolve(
+                    TreeFacts(root, "cuda", None), "base-key", "venv-key",
+                )
 
             self.assertNotEqual(first.key, second.key)
             self.assertEqual(second.kv_installer, installer)

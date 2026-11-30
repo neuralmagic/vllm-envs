@@ -5,6 +5,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from vllm_envs.config import load_config
 from vllm_envs.worktrees import collect
@@ -96,6 +97,25 @@ class AgeBasedReapTest(unittest.TestCase):
         os.environ["VE_REAP_MAX_AGE_DAYS"] = "7"
         self.addCleanup(os.environ.pop, "VE_REAP_MAX_AGE_DAYS", None)
         self.assertEqual(load_config().reap_max_age_days, 7.0)
+
+    def test_compute_stack_config_and_environment_override(self):
+        cache = self.tmp / "compute-stack-cache"
+        cache.mkdir()
+        (cache / "config.toml").write_text(
+            '[core]\ncompute_stack = "cu129"\n'
+        )
+
+        with patch.dict(os.environ, {
+            "VE_CACHE_DIR": str(cache),
+            "VE_COMPUTE_STACK": "",
+        }):
+            self.assertEqual(load_config().compute_stack, "cu129")
+
+        with patch.dict(os.environ, {
+            "VE_CACHE_DIR": str(cache),
+            "VE_COMPUTE_STACK": "cu132",
+        }):
+            self.assertEqual(load_config().compute_stack, "cu132")
 
 
 if __name__ == "__main__":

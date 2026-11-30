@@ -103,7 +103,7 @@ An env is just a git worktree plus a private `.venv`, assembled from shared cont
 
 | Store | Contents | Keyed by |
 |---|---|---|
-| `venvs-base/` | torch + build deps | build requirements + torch pins + python/CUDA version |
+| `venvs-base/` | torch + build deps | build requirements + torch pins + Python + selected compute stack |
 | `venvs/` | full deps (derived from `venvs-base`); test deps too when `[venv] test` is on | base key + runtime (+ test) requirements |
 | `ep-kernels/` | cached EP-kernel wheels and their NVSHMEM runtime | vLLM installer + Docker pin + venv/CUDA inputs |
 | `ext-src/` | pinned external sources (cutlass, flash-attn, ...); elfutils headers for DeepGEMM when the host lacks `elfutils-devel` | project + pin parsed from the worktree's cmake files |
@@ -145,7 +145,7 @@ Warm-cache timing: fresh `ve new`/`ve init` ~7s, no-op `ve sync` ~1s; a cold bui
 
 ### Precompiled wheels
 
-A wheel from wheels.vllm.ai is reused when its commit has exactly the same *compiled sources* as the worktree HEAD. The path set is vLLM's own `WHEEL_BLOCKING_PATHS` (read from the worktree's `setup.py` without executing it; default `csrc cmake CMakeLists.txt pyproject.toml vllm/_custom_ops.py` for older commits). A commit's identity is the git object id of each of those paths (absent paths count as "missing"; `pyproject.toml` counts without its `[tool.*]` lint config), computed for HEAD plus first-parent `origin/main` from the tip to 300 commits before the merge-base in one `git cat-file` call. Matching main commits form a contiguous run that often extends *past* the merge-base, so candidates are HEAD first (release branches publish exact-commit wheels), then matches nearest the merge-base in either direction. Up to 32 are probed, HEAD first and then 8 at a time in parallel (publication has gaps: one outage left 18 consecutive main commits without wheels), in the CUDA variant directory only (`cu129`/`cu130`; like vLLM, the root wheel is never used). vLLM's warning paths (`setup.py`, `rust`) never block a match; a differing one is mentioned in the fetch log. Any uncommitted change under the path set disables the lookup.
+A wheel from wheels.vllm.ai is reused when its commit has exactly the same *compiled sources* as the worktree HEAD. The path set is vLLM's own `WHEEL_BLOCKING_PATHS` (read from the worktree's `setup.py` without executing it; default `csrc cmake CMakeLists.txt pyproject.toml vllm/_custom_ops.py` for older commits). A commit's identity is the git object id of each of those paths (absent paths count as "missing"; `pyproject.toml` counts without its `[tool.*]` lint config), computed for HEAD plus first-parent `origin/main` from the tip to 300 commits before the merge-base in one `git cat-file` call. Matching main commits form a contiguous run that often extends *past* the merge-base, so candidates are HEAD first (release branches publish exact-commit wheels), then matches nearest the merge-base in either direction. Up to 32 are probed, HEAD first and then 8 at a time in parallel (publication has gaps: one outage left 18 consecutive main commits without wheels), in the selected compute stack's variant directory (for example, `cu132`; like vLLM, the root wheel is never used). An explicit `compute_stack` setting takes precedence over the checkout's inferred value. The same concrete stack selects the venv's Torch index and precompiled-wheel variant. A missing wheel falls back to a local build. vLLM's warning paths (`setup.py`, `rust`) never block a match; a differing one is mentioned in the fetch log. Any uncommitted change under the path set disables the lookup.
 
 Results are remembered in `<cache>/precompiled-index.json`: identity + variant + arch → wheel (permanent), and unpublished commits for 1h (publication lags main by a few commits). The build entry's meta records the source commit, and `ve status` prints a `kernels:` line saying where it sits relative to the worktree's merge-base. `ve precompiled` shows the path set, identity, matching main run, probes and chosen wheel without downloading or writing anything.
 
@@ -163,6 +163,7 @@ ccache_max_size_gb = 100  # ve's compiler cache; VE_CCACHE_MAX_SIZE_GB overrides
 [core]
 envs_root = "~/vllm-envs"   # VE_ENVS_ROOT overrides
 python = "3.12"
+compute_stack = "auto"      # infer CPU or CUDA stack; VE_COMPUTE_STACK overrides
 
 [venv]
 cap = "minor"   # cap unpinned requirement floors: minor | major | none (VE_CAP overrides)
@@ -177,9 +178,8 @@ max_age_days = 30   # `ve reap`: worktrees inactive longer are stale;
                     #   VE_REAP_MAX_AGE_DAYS or `--older-than` override
 ```
 
-Values are validated: booleans accept `true/false/yes/no/on/off/1/0` (from
-TOML or the environment), unknown keys are warned about, and an invalid value
-stops `ve` with a one-line error naming the key.
+Boolean settings accept `true/false/yes/no/on/off/1/0` (from TOML or the
+environment); unknown keys are warned about.
 
 With `test = true` (the default) the `venvs/` layer also installs vLLM's test
 dependencies (`pytest`, `lm-eval`, ...), cached and reflink-shared like the rest;
@@ -200,8 +200,8 @@ follow the selected vLLM commit. Set `vllm_extras = false` (or
 older commits. CUDA architectures include the vLLM Docker targets and locally
 detected GPU targets unless `TORCH_CUDA_ARCH_LIST` is explicitly set.
 
-Env vars: `VE_CACHE_DIR`, `VE_NO_SYNC=1` (skip hook sync, warn instead),
-`VE_NO_ERROR_LOG=1` (don't record incidents).
+Env vars: `VE_CACHE_DIR`, `VE_COMPUTE_STACK`, `VE_NO_SYNC=1` (skip hook sync,
+warn instead), `VE_NO_ERROR_LOG=1` (don't record incidents).
 
 ## vLLM version rules
 
