@@ -162,7 +162,7 @@ ccache_max_size_gb = 100  # ve's compiler cache; VE_CCACHE_MAX_SIZE_GB overrides
 
 [core]
 envs_root = "~/vllm-envs"   # VE_ENVS_ROOT overrides
-python = "3.12"
+python = "auto"       # docker/versions.json PYTHON_VERSION; VE_PYTHON overrides
 compute_stack = "auto"      # infer CPU or CUDA stack; VE_COMPUTE_STACK overrides
 
 [venv]
@@ -200,8 +200,8 @@ follow the selected vLLM commit. Set `vllm_extras = false` (or
 older commits. CUDA architectures include the vLLM Docker targets and locally
 detected GPU targets unless `TORCH_CUDA_ARCH_LIST` is explicitly set.
 
-Env vars: `VE_CACHE_DIR`, `VE_COMPUTE_STACK`, `VE_NO_SYNC=1` (skip hook sync,
-warn instead), `VE_NO_ERROR_LOG=1` (don't record incidents).
+Env vars: `VE_CACHE_DIR`, `VE_PYTHON`, `VE_COMPUTE_STACK`, `VE_NO_SYNC=1`
+(skip hook sync, warn instead), `VE_NO_ERROR_LOG=1` (don't record incidents).
 
 ## vLLM version rules
 

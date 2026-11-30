@@ -45,7 +45,7 @@ class Config:
     max_size_gb: float = 100.0
     ccache_max_size_gb: float = 100.0  # ve-managed ccache (one vLLM build ≈ 5GB)
     min_age_hours: float = 72.0
-    python: str = "3.12"
+    python: str = "auto"  # use the target checkout's docker/versions.json
     compute_stack: str | None = None  # uv --torch-backend value, e.g. "cu132"
     platform: str = ""  # auto-detect when empty
     cap: str = "minor"  # cap unpinned requirement floors: minor | major | none
@@ -110,7 +110,7 @@ SCHEMA = (
      ("VE_CCACHE_MAX_SIZE_GB",)),
     ("cache", "min_age_hours", "min_age_hours", _as_size, ()),
     ("core", "envs_root", "envs_root", _as_path, ("VE_ENVS_ROOT",)),
-    ("core", "python", "python", str, ()),
+    ("core", "python", "python", str, ("VE_PYTHON",)),
     ("core", "compute_stack", "compute_stack", str,
      ("VE_COMPUTE_STACK",)),
     ("core", "platform", "platform", _choice("", "cuda", "rocm", "cpu", "xpu"), ()),

@@ -62,6 +62,7 @@ DEFAULT_BLOCKING_PATHS = (
     "csrc", "cmake", "CMakeLists.txt", "pyproject.toml", "vllm/_custom_ops.py"
 )
 DEFAULT_WARNING_PATHS = ("rust", "setup.py")
+DEFAULT_PYTHON_VERSION = "3.12"
 
 
 def shell_default(script: str, name: str) -> str | None:
@@ -108,12 +109,13 @@ def wheel_paths(setup_source: str) -> tuple[tuple[str, ...], tuple[str, ...]]:
 class TreeFacts:
     def __init__(
         self, root: Path, platform: str, compute_stack: str | None,
-        machine: str | None = None,
+        machine: str | None = None, python: str | None = None,
     ):
         self.root = Path(root)
         self.platform = platform
         self.machine = machine or host_platform.machine()
         self.config_compute_stack = compute_stack
+        self.config_python = python
 
     def context(self, files=()) -> rules.Context:
         return rules.Context(self.platform, self, tuple(files))
@@ -252,6 +254,18 @@ class TreeFacts:
             return None
 
     @fact(
+        detects=("explicit Python override; otherwise docker/versions.json "
+                 "PYTHON_VERSION, falling back to 3.12 for older checkouts"),
+        since="9e078d05825 (#31492, 2026-01-17)",
+        gates="venv interpreter and venv/build cache keys",
+    )
+    def python_version(self) -> str:
+        """Return the selected Python version for this checkout."""
+        if self.config_python and self.config_python != "auto":
+            return self.config_python
+        return self._docker_variable("PYTHON_VERSION") or DEFAULT_PYTHON_VERSION
+
+    @fact(
         detects=("explicit compute-stack override; cpu for CPU; "
                  "docker/versions.json CUDA_VERSION for CUDA; otherwise unknown"),
         since="9e078d05825 (#31492, 2026-01-17)",
@@ -369,12 +383,13 @@ def scope():
 
 def facts_for(
     root: Path, platform: str, compute_stack: str | None,
+    python: str | None = None,
 ) -> TreeFacts:
-    """Get facts for a tree, platform and compute-stack override."""
+    """Get facts for a tree, platform and config overrides."""
     cache = _SCOPE.get()
     if cache is None:
-        return TreeFacts(root, platform, compute_stack)
-    key = (str(Path(root).resolve()), platform, compute_stack)
+        return TreeFacts(root, platform, compute_stack, python=python)
+    key = (str(Path(root).resolve()), platform, compute_stack, python)
     if key not in cache:
-        cache[key] = TreeFacts(root, platform, compute_stack)
+        cache[key] = TreeFacts(root, platform, compute_stack, python=python)
     return cache[key]

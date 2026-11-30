@@ -8,9 +8,11 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from vllm_envs import rules, treefacts
+from vllm_envs.config import Config
 from vllm_envs.hashing import (
     _derived_requirement_parts,
     _generated_output,
+    facts_for_config,
     venv_keys,
 )
 from vllm_envs.hooks import REQ_WATCH_PATHS
@@ -185,6 +187,25 @@ class RequirementRulesTest(TreeCase):
         keys = venv_keys(facts, "3.12")
         self.assertEqual(keys.compute_stack, "cu132")
 
+    def test_python_version_selection_and_cache_key(self):
+        root = self.tree({
+            "docker/versions.json": json.dumps({
+                "variable": {"PYTHON_VERSION": {"default": "3.14"}}
+            })
+        })
+        default_facts = facts_for_config(root, Config(platform="cpu"))
+        override_facts = facts_for_config(
+            root, Config(platform="cpu", python="3.12")
+        )
+        legacy_facts = facts_for_config(self.tree([]), Config(platform="cpu"))
+
+        self.assertEqual(default_facts.python_version, "3.14")
+        self.assertEqual(override_facts.python_version, "3.12")
+        self.assertEqual(legacy_facts.python_version, "3.12")
+        self.assertNotEqual(
+            venv_keys(default_facts, default_facts.python_version).base_hash,
+            venv_keys(override_facts, override_facts.python_version).base_hash,
+        )
 
     def test_compute_stack_resolution_cases(self):
         root = self.tree({
@@ -330,8 +351,7 @@ class RulesCommandTest(TreeCase):
                           "requirements/cuda.txt": "flashinfer-python==0.6.13\n",
                           "rust-toolchain.toml": ""})
         subprocess.run(["git", "init", "-q"], cwd=root, check=True)
-        cfg = SimpleNamespace(platform="cuda", with_test=True,
-                              compute_stack="cu132")
+        cfg = Config(platform="cuda", with_test=True, compute_stack="cu132")
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             diagnostics.cmd_rules(cfg, SimpleNamespace(path=str(root), json=True))
@@ -352,8 +372,7 @@ class RulesCommandTest(TreeCase):
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             diagnostics.cmd_rules(
-                SimpleNamespace(platform="cuda", with_test=True,
-                                compute_stack="cu132"),
+                Config(platform="cuda", with_test=True, compute_stack="cu132"),
                 SimpleNamespace(path=str(root), json=False),
             )
         self.assertIn("flashinfer-jit-cache@1  keys: venv-full", out.getvalue())

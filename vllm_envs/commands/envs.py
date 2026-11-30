@@ -179,18 +179,19 @@ def cmd_status(cfg: Config, args) -> int:
     root = env_root_from_cwd()
     m = read_marker(root)
     facts = facts_for_config(root, cfg)
+    python = facts.python_version
     keys = venv_keys(
-        facts, cfg.python,
+        facts, python,
         with_test=cfg.with_test, cap=cfg.cap,
     )
     platform = facts.platform
-    bhash = build_key(facts, cfg.python, root / ".venv")
+    bhash = build_key(facts, python, root / ".venv")
     head = git(["rev-parse", "--short", "HEAD"], cwd=root)
     overrides = user_overrides()
     dirty = build_paths_dirty(facts)
 
     print(f"env:        {m.get('name', '?')} @ {head}  ({root})")
-    print(f"platform:   {platform} (python {cfg.python})")
+    print(f"platform:   {platform} (python {python})")
     print(f"Compute stack: {keys.compute_stack}")
 
     def state(current: str | None, wanted: str) -> str:

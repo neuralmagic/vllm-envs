@@ -130,7 +130,7 @@ def _build_wheel(
 
 def resolve_build(cfg: Config, env_root: Path, venv: Path) -> BuildResolution:
     facts = facts_for_config(env_root, cfg)
-    bhash = build_key(facts, cfg.python, venv)
+    bhash = build_key(facts, facts.python_version, venv)
     overrides = user_overrides()
     dirty = build_paths_dirty(facts)
     marker = read_marker(env_root)

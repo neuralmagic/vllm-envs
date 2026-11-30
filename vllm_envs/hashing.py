@@ -36,7 +36,9 @@ def detect_platform() -> str:
 
 def facts_for_config(root: Path, cfg: Config) -> TreeFacts:
     """Resolve tree facts using config overrides and host defaults."""
-    return facts_for(root, cfg.platform or detect_platform(), cfg.compute_stack)
+    return facts_for(
+        root, cfg.platform or detect_platform(), cfg.compute_stack, cfg.python
+    )
 
 
 def _cuda_cache_file() -> Path:
@@ -109,6 +111,7 @@ class VenvKeys:
     full_hash: str
     layout: ReqLayout
     compute_stack: str
+    python: str
     facts: TreeFacts
 
 
@@ -153,7 +156,7 @@ def venv_keys(
         ),
     ]
     return VenvKeys(base_hash, _sha(full_parts), layout,
-                    selected_compute_stack, facts)
+                    selected_compute_stack, python, facts)
 
 
 # Several vLLM releases generate Marlin instantiations into csrc; they survive

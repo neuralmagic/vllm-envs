@@ -242,7 +242,7 @@ def ensure_base_template(cfg: Config, keys: VenvKeys) -> Path:
         say(f"venv base layer: cache MISS ({keys.base_hash}) — installing torch/build deps")
         if entry.exists():
             shutil.rmtree(entry)
-        run(["uv", "venv", "--python", cfg.python, str(entry)])
+        run(["uv", "venv", "--python", keys.python, str(entry)])
         requirement_files = keys.layout.build_files
         cap_used = None
         if requirement_files:
@@ -330,7 +330,7 @@ def resolve_venv(cfg: Config, env_root: Path, fresh: bool = False) -> tuple[Path
     """Ensure env_root/.venv matches the worktree's requirements."""
     facts = facts_for_config(env_root, cfg)
     keys = venv_keys(
-        facts, cfg.python,
+        facts, facts.python_version,
         with_test=cfg.with_test, cap=cfg.cap,
     )
     venv = env_root / ".venv"
