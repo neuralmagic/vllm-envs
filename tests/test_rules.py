@@ -8,8 +8,13 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from vllm_envs import rules, treefacts
-from vllm_envs.hashing import _generated_output
-from vllm_envs.hashing import _derived_requirement_parts, venv_keys
+from vllm_envs.config import Config
+from vllm_envs.hashing import (
+    _derived_requirement_parts,
+    _generated_output,
+    facts_for_config,
+    venv_keys,
+)
 from vllm_envs.hooks import REQ_WATCH_PATHS
 from vllm_envs.venvlayer import _torch_backend_args
 from vllm_envs.treefacts import FACTS, TreeFacts
@@ -31,7 +36,11 @@ class TreeCase(unittest.TestCase):
         return root
 
     def facts(self, files, platform="cuda", machine="x86_64") -> TreeFacts:
-        return TreeFacts(self.tree(files), platform, machine)
+        return TreeFacts(
+            self.tree(files), platform,
+            "cu132" if platform == "cuda" else None,
+            machine,
+        )
 
 
 class RuleTableTest(unittest.TestCase):
@@ -127,29 +136,46 @@ class RequirementRulesTest(TreeCase):
         facts = self.facts({"lock.txt": "torchcodec==0.14.0+cu130\nx==1+cu129\n"})
         ctx = facts.context([facts.root / "lock.txt"])
         self.assertEqual(_torch_backend_args(ctx), [
-            "--torch-backend=auto", "--index-strategy", "unsafe-best-match",
+            "--torch-backend=cu132", "--index-strategy", "unsafe-best-match",
             "--extra-index-url", "https://download.pytorch.org/whl/cu129",
             "--extra-index-url", "https://download.pytorch.org/whl/cu130",
         ])
         self.assertIn("rule:cuda-local-version-index@1",
                       rules.key_parts(ctx, "venv"))
 
-    def test_plain_locks_use_only_the_torch_backend(self):
-        facts = self.facts({"lock.txt": "torch==2.9.0\n"})
+    def test_plain_locks_use_the_inferred_cuda_backend(self):
+        root = self.tree({
+            "lock.txt": "torch==2.9.0\n",
+            "docker/versions.json": (
+                '{"variable":{"CUDA_VERSION":{"default":"13.2.1"}}}'
+            ),
+        })
+        facts = TreeFacts(root, "cuda", None, "x86_64")
         ctx = facts.context([facts.root / "lock.txt"])
-        self.assertEqual(_torch_backend_args(ctx), ["--torch-backend=auto"])
+        self.assertEqual(
+            _torch_backend_args(ctx),
+            ["--torch-backend=cu132"],
+        )
         self.assertEqual(rules.key_parts(ctx, "venv"), [])
 
-    def test_non_cuda_platforms_get_no_backend_args(self):
-        facts = self.facts({"lock.txt": "x==1+cu130\n"}, platform="rocm")
-        self.assertEqual(_torch_backend_args(facts.context([facts.root / "lock.txt"])), [])
-
-    def test_flashinfer_jit_cache_is_derived_on_cuda_only(self):
-        files = {"requirements/cuda.txt": "flashinfer-python==0.6.13\n"}
-        for platform, expected in (("cuda", 1), ("rocm", 0)):
-            facts = self.facts(files, platform)
-            ctx = facts.context([facts.root / "requirements/cuda.txt"])
-            self.assertEqual(len(rules.effects(ctx, rules.DerivedInstall)), expected)
+    def test_flashinfer_kernel_effects_are_cuda_only(self):
+        # The version transition is covered by the historical pin boundary.
+        # Here, exercise both installer paths against CUDA and ROCm contexts.
+        for version in ("0.6.18.post1", "0.7.0"):
+            files = {
+                "requirements/cuda.txt": f"flashinfer-python=={version}\n"
+            }
+            for platform in ("cuda", "rocm"):
+                with self.subTest(version=version, platform=platform):
+                    facts = self.facts(files, platform)
+                    ctx = facts.context([facts.root / "requirements/cuda.txt"])
+                    effects = [
+                        *rules.effects(ctx, rules.DerivedInstall),
+                        *rules.effects(ctx, rules.FlashInferDownloadKernels),
+                    ]
+                    keys = rules.key_parts(ctx, "venv")
+                    self.assertEqual(bool(effects), platform == "cuda")
+                    self.assertEqual(bool(keys), platform == "cuda")
 
     def test_req_predicate_floors(self):
         facts = self.facts({"r.txt": "a==1.4.2\nb>=2\nc\n"})
@@ -165,13 +191,75 @@ class RequirementRulesTest(TreeCase):
         root = self.tree({"requirements/build/cuda.txt": "torch==2.9.0\n",
                           "requirements/common.txt": "x==1\n",
                           "requirements/cuda.txt": "flashinfer-python==0.6.13\n"})
-        facts = TreeFacts(root, "cuda", "x86_64")
+        facts = TreeFacts(root, "cuda", "cu132", "x86_64")
         lay = facts.layout()
         self.assertEqual(_derived_requirement_parts(lay.build_files, facts), [])
         self.assertEqual(_derived_requirement_parts(lay.runtime_files, facts),
-                         ["rule:flashinfer-jit-cache@1"])
-        keys = venv_keys(root, "cuda", "3.12", facts=facts)
-        self.assertIs(keys.facts, facts)
+                         ["rule:flashinfer-jit-cache@2"])
+        keys = venv_keys(facts, "3.12")
+        self.assertEqual(keys.compute_stack, "cu132")
+
+    def test_python_version_selection_and_cache_key(self):
+        root = self.tree({
+            "docker/versions.json": json.dumps({
+                "variable": {"PYTHON_VERSION": {"default": "3.14"}}
+            })
+        })
+        default_facts = facts_for_config(root, Config(platform="cpu"))
+        override_facts = facts_for_config(
+            root, Config(platform="cpu", python="3.12")
+        )
+        legacy_facts = facts_for_config(self.tree([]), Config(platform="cpu"))
+
+        self.assertEqual(default_facts.python_version, "3.14")
+        self.assertEqual(override_facts.python_version, "3.12")
+        self.assertEqual(legacy_facts.python_version, "3.12")
+        self.assertNotEqual(
+            venv_keys(default_facts, default_facts.python_version).base_hash,
+            venv_keys(override_facts, override_facts.python_version).base_hash,
+        )
+
+    def test_compute_stack_resolution_cases(self):
+        root = self.tree({
+            "docker/versions.json": (
+                '{"variable":{"CUDA_VERSION":{"default":"13.2.1"}}}'
+            ),
+        })
+        for platform, selected, expected in (
+            ("cuda", "auto", "cu132"),
+            ("cuda", "cu129", "cu129"),
+            ("cpu", None, "cpu"),
+        ):
+            with self.subTest(platform=platform, selected=selected):
+                self.assertEqual(
+                    TreeFacts(root, platform, selected, "x86_64").compute_stack,
+                    expected,
+                )
+
+        missing_pin = self.tree({})
+        for platform in ("cuda", "rocm"):
+            with self.subTest(platform=platform):
+                facts = TreeFacts(missing_pin, platform, None, "x86_64")
+                self.assertIsNone(facts.compute_stack)
+                with self.assertRaisesRegex(
+                    ValueError, "cannot determine a concrete compute stack"
+                ):
+                    venv_keys(facts, "3.12")
+
+
+    def test_different_stacks_partition_the_base_venv_key(self):
+        root = self.tree({
+            "requirements/build/cuda.txt": "torch==2.9.0\n",
+            "requirements/cuda.txt": "torch==2.9.0\n",
+        })
+        cu129 = venv_keys(
+            TreeFacts(root, "cuda", "cu129", "x86_64"), "3.12"
+        )
+        cu132 = venv_keys(
+            TreeFacts(root, "cuda", "cu132", "x86_64"), "3.12"
+        )
+
+        self.assertNotEqual(cu129.base_hash, cu132.base_hash)
 
 
 class BuildAndHookRulesTest(TreeCase):
@@ -255,9 +343,15 @@ class ExtrasFactsTest(TreeCase):
 class ScopeTest(TreeCase):
     def test_facts_are_shared_within_a_sync_only(self):
         root = self.tree([])
-        self.assertIsNot(treefacts.facts_for(root, "cuda"), treefacts.facts_for(root, "cuda"))
+        self.assertIsNot(
+            treefacts.facts_for(root, "cuda", None),
+            treefacts.facts_for(root, "cuda", None),
+        )
         with treefacts.scope():
-            self.assertIs(treefacts.facts_for(root, "cuda"), treefacts.facts_for(root, "cuda"))
+            self.assertIs(
+                treefacts.facts_for(root, "cuda", None),
+                treefacts.facts_for(root, "cuda", None),
+            )
 
 
 class RulesCommandTest(TreeCase):
@@ -269,7 +363,7 @@ class RulesCommandTest(TreeCase):
                           "requirements/cuda.txt": "flashinfer-python==0.6.13\n",
                           "rust-toolchain.toml": ""})
         subprocess.run(["git", "init", "-q"], cwd=root, check=True)
-        cfg = SimpleNamespace(platform="cuda", with_test=True)
+        cfg = Config(platform="cuda", with_test=True, compute_stack="cu132")
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             diagnostics.cmd_rules(cfg, SimpleNamespace(path=str(root), json=True))
@@ -289,9 +383,11 @@ class RulesCommandTest(TreeCase):
         subprocess.run(["git", "init", "-q"], cwd=root, check=True)
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
-            diagnostics.cmd_rules(SimpleNamespace(platform="cuda", with_test=True),
-                          SimpleNamespace(path=str(root), json=False))
-        self.assertIn("flashinfer-jit-cache@1  keys: venv-full", out.getvalue())
+            diagnostics.cmd_rules(
+                Config(platform="cuda", with_test=True, compute_stack="cu132"),
+                SimpleNamespace(path=str(root), json=False),
+            )
+        self.assertIn("flashinfer-jit-cache@2  keys: venv-full", out.getvalue())
         self.assertIn("not firing:", out.getvalue())
 
 

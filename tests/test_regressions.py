@@ -9,8 +9,8 @@ from pathlib import Path
 from unittest.mock import patch
 
 from vllm_envs.extras import ExtrasResolution, _sync_kv_connectors
-from vllm_envs.hashing import requirements_layout
 from vllm_envs.registry import MarkerError, read_marker, write_marker
+from vllm_envs.treefacts import TreeFacts
 from vllm_envs.worktrees import collect
 
 
@@ -81,8 +81,8 @@ class TestLockSelectionTest(unittest.TestCase):
         for f in files:
             (root / f).parent.mkdir(parents=True, exist_ok=True)
             (root / f).write_text("x==1\n")
-        with patch("vllm_envs.treefacts.host_platform.machine", return_value=machine):
-            lay = requirements_layout(root, "cuda", with_test=True)
+        facts = TreeFacts(root, "cuda", None, machine)
+        lay = facts.layout(with_test=True)
         return [str(p.relative_to(root)) for p in lay.test_files]
 
     mid_era = ["requirements/build.txt", "requirements/common.txt",
@@ -105,14 +105,6 @@ class PrecompiledVariantAndVerifyTest(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
 
-    def test_variant_follows_venv_torch_not_driver(self):
-        from vllm_envs import precompiled
-
-        sp = self.root / ".venv/lib/python3.12/site-packages"
-        (sp / "torch-2.9.0+cu129.dist-info").mkdir(parents=True)
-        with patch("vllm_envs.precompiled.cuda_version", return_value="13.0"):
-            self.assertEqual(precompiled._variant("cuda", self.root / ".venv"), "cu129")
-            self.assertEqual(precompiled._variant("cuda", self.root / "none"), "cu130")
 
     def test_corrupt_download_is_rejected(self):
         import zipfile

@@ -2,6 +2,7 @@ import json
 import subprocess
 import tempfile
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -13,16 +14,21 @@ from vllm_envs.deepep import (
     _nccl_lib_dir,
     _nccl_override,
     _prepare_sources,
-    resolve,
+    resolve as resolve_deepep,
     sync_deepep,
 )
 from vllm_envs.registry import read_marker, write_marker
+from vllm_envs.treefacts import TreeFacts
 from vllm_envs.workarounds import RULES
 from vllm_envs.store import read_meta
 
 
 def rule_effects(rule_id: str) -> tuple:
     return next(r for r in RULES if r.id == rule_id).then
+
+
+def sync_for_tree(cfg: Config, root: Path, venv: Path, venv_hash: str) -> None:
+    sync_deepep(replace(cfg, platform="cuda"), root, venv, venv_hash)
 
 
 NCCL_OVERRIDES = tuple(e.spec for e in rule_effects("deepep-nccl-override"))
@@ -50,6 +56,10 @@ class DeepEPResolutionTest(unittest.TestCase):
         installer.write_text(INSTALLER)
         return root
 
+    def resolve(self, root: Path, venv_hash: str = "venv-hash"):
+        facts = TreeFacts(root, "cuda", None, "x86_64")
+        return resolve_deepep(venv_hash, facts=facts)
+
     def test_uses_centralized_docker_pin(self):
         root = self.make_root()
         versions = root / "docker" / "versions.json"
@@ -58,7 +68,7 @@ class DeepEPResolutionTest(unittest.TestCase):
             json.dumps({"variable": {"DEEPEP_COMMIT_HASH": {"default": "docker-ref"}}})
         )
 
-        resolution = resolve(root, "venv-hash")
+        resolution = self.resolve(root)
 
         self.assertEqual(resolution.ref, "docker-ref")
 
@@ -68,7 +78,7 @@ class DeepEPResolutionTest(unittest.TestCase):
         dockerfile.parent.mkdir()
         dockerfile.write_text("export TORCH_CUDA_ARCH_LIST='9.0a 10.0a'\n")
 
-        resolution = resolve(root, "venv-hash")
+        resolution = self.resolve(root)
 
         self.assertEqual(resolution.cuda_arch_list, "9.0a 10.0a")
 
@@ -84,7 +94,7 @@ class DeepEPResolutionTest(unittest.TestCase):
             '    export TORCH_CUDA_ARCH_LIST="$DEEPEP_ARCH_LIST" && \\\n'
         )
 
-        resolution = resolve(root, "venv-hash")
+        resolution = self.resolve(root)
 
         self.assertEqual(resolution.cuda_arch_list, "9.0a 10.0a")
 
@@ -92,7 +102,7 @@ class DeepEPResolutionTest(unittest.TestCase):
         root = self.make_root()
 
         with patch.dict("os.environ", {"TORCH_CUDA_ARCH_LIST": "10.0"}):
-            resolution = resolve(root, "venv-hash")
+            resolution = self.resolve(root)
 
         self.assertEqual(resolution.cuda_arch_list, "10.0")
 
@@ -103,7 +113,7 @@ class DeepEPResolutionTest(unittest.TestCase):
         dockerfile.write_text("export TORCH_CUDA_ARCH_LIST='9.0a 10.0a'\n")
         self.run_mock.return_value = SimpleNamespace(stdout="10.3\n10.3\n")
 
-        resolution = resolve(root, "venv-hash")
+        resolution = self.resolve(root)
 
         self.assertEqual(resolution.cuda_arch_list, "9.0a 10.0a 10.3a")
 
@@ -111,14 +121,14 @@ class DeepEPResolutionTest(unittest.TestCase):
         root = self.make_root()
         installer = root / "tools" / "ep_kernels" / "install_python_libraries.sh"
         installer.write_text(INSTALLER + 'PPLX_COMMIT_HASH=${PPLX_COMMIT_HASH:-"12cecfd"}\n')
-        before = resolve(root, "venv-hash")
+        before = self.resolve(root)
         versions = root / "docker" / "versions.json"
         versions.parent.mkdir()
         versions.write_text(
             json.dumps({"variable": {"NCCL_VERSION": {"default": "2.30.7"}}})
         )
 
-        after = resolve(root, "venv-hash")
+        after = self.resolve(root)
 
         self.assertEqual(before.pplx_ref, "12cecfd")
         self.assertEqual(before.patches, rule_effects("pplx-with-tests-flag"))
@@ -128,7 +138,7 @@ class DeepEPResolutionTest(unittest.TestCase):
     def test_falls_back_to_installer_pin(self):
         root = self.make_root()
 
-        resolution = resolve(root, "venv-hash")
+        resolution = self.resolve(root)
 
         self.assertEqual(resolution.ref, "script-ref")
 
@@ -140,7 +150,7 @@ class DeepEPResolutionTest(unittest.TestCase):
             json.dumps({"variable": {"NCCL_VERSION": {"default": "2.30.7"}}})
         )
 
-        resolution = resolve(root, "venv-hash")
+        resolution = self.resolve(root)
 
         self.assertEqual(resolution.nccl_version, "2.30.7")
 
@@ -152,32 +162,32 @@ class DeepEPResolutionTest(unittest.TestCase):
         versions.write_text(
             json.dumps({"variable": {"NCCL_VERSION": {"default": "2.30.7"}}})
         )
-        first = resolve(root, "venv-hash")
+        first = self.resolve(root)
         versions.write_text(
             json.dumps({"variable": {"NCCL_VERSION": {"default": "2.31.0"}}})
         )
-        second = resolve(root, "venv-hash")
+        second = self.resolve(root)
 
         self.assertNotEqual(first.key, second.key)
 
     def test_venv_hash_changes_layer_key(self):
         root = self.make_root()
 
-        first = resolve(root, "first")
-        second = resolve(root, "second")
+        first = self.resolve(root, "first")
+        second = self.resolve(root, "second")
 
         self.assertNotEqual(first.key, second.key)
 
     def test_nccl_pin_is_absent_without_docker_versions(self):
         root = self.make_root()
 
-        self.assertEqual(resolve(root, "venv-hash").nccl_version, "")
+        self.assertEqual(self.resolve(root).nccl_version, "")
 
     def test_commit_before_ep_installer_is_skipped(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
 
         with patch("vllm_envs.deepep.run") as run_mock:
-            sync_deepep(Config(), root, root / ".venv", "venv-hash")
+            sync_for_tree(Config(), root, root / ".venv", "venv-hash")
 
         run_mock.assert_not_called()
 
@@ -189,7 +199,7 @@ class DeepEPResolutionTest(unittest.TestCase):
         installer.write_text("set -ex\npip3 install cmake torch ninja\n")
 
         with patch("vllm_envs.deepep.run") as run_mock:
-            sync_deepep(Config(), root, root / ".venv", "venv-hash")
+            sync_for_tree(Config(), root, root / ".venv", "venv-hash")
 
         run_mock.assert_not_called()
 
@@ -205,7 +215,7 @@ class DeepEPResolutionTest(unittest.TestCase):
                   return_value=(Path("/usr/local/cuda"), "13")),
             patch("vllm_envs.deepep.resolve") as resolve_mock,
         ):
-            sync_deepep(Config(), root, venv, "venv-hash")
+            sync_for_tree(Config(), root, venv, "venv-hash")
 
         resolve_mock.assert_not_called()
 
@@ -286,7 +296,7 @@ class DeepEPLayerIntegrationTest(unittest.TestCase):
                   return_value=(Path("/usr/local/cuda"), None)),
             patch("vllm_envs.deepep._prepare_sources"),
         ):
-            sync_deepep(cfg, checkout, venv, "venv-hash")
+            sync_for_tree(cfg, checkout, venv, "venv-hash")
             first_hash = read_marker(checkout)["deepep_hash"]
             first_entry = cfg.store("ep-kernels") / first_hash
 
@@ -300,11 +310,11 @@ class DeepEPLayerIntegrationTest(unittest.TestCase):
                 any("pplx_kernels-0.whl" in arg for arg in state["install_command"])
             )
 
-            sync_deepep(cfg, checkout, venv, "venv-hash")
+            sync_for_tree(cfg, checkout, venv, "venv-hash")
             self.assertEqual((state["builds"], state["installs"]), (1, 1))
 
             installer.write_text(INSTALLER + "# changed installer behavior\n")
-            sync_deepep(cfg, checkout, venv, "venv-hash")
+            sync_for_tree(cfg, checkout, venv, "venv-hash")
 
         second_hash = read_marker(checkout)["deepep_hash"]
         self.assertNotEqual(first_hash, second_hash)

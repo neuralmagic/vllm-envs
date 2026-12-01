@@ -11,13 +11,13 @@ from pathlib import Path
 from . import rules
 from .config import Config
 from .extprojects import fetch_ref
-from .hashing import cuda_version, file_sha256
+from .hashing import cuda_version, facts_for_config, file_sha256
 from .locks import entry_lock
 from .log import say
 from .registry import read_marker, update_marker
 from .sitepkgs import dist_infos, dists_installed, torch_cuda_major
 from .store import touch_last_used, write_meta
-from .treefacts import TreeFacts, facts_for
+from .treefacts import TreeFacts
 from .util import run
 
 
@@ -51,10 +51,7 @@ def _cuda_arch_list(facts: TreeFacts) -> str:
     return " ".join(archs)
 
 
-def resolve(
-    root: Path, venv_hash: str, facts: TreeFacts | None = None
-) -> DeepEPResolution:
-    facts = facts or facts_for(root, "cuda")
+def resolve(venv_hash: str, facts: TreeFacts) -> DeepEPResolution:
     if not facts.ep_supported:
         raise RuntimeError(facts.ep_unsupported_reason())
     installer = facts.ep_installer
@@ -240,7 +237,7 @@ def _toolkit_cuda_major() -> tuple[Path, str | None]:
 
 def sync_deepep(cfg: Config, root: Path, venv: Path, venv_hash: str) -> None:
     """Install the vLLM-pinned DeepEP wheel into a CUDA environment."""
-    facts = facts_for(root, "cuda")
+    facts = facts_for_config(root, cfg)
     if not facts.ep_supported:
         say(f"DeepEP layer: unsupported by this vLLM commit "
             f"({facts.ep_unsupported_reason()}) — skipping")
@@ -252,7 +249,7 @@ def sync_deepep(cfg: Config, root: Path, venv: Path, venv_hash: str) -> None:
             f"is built for CUDA {torch_major} — skipping (set CUDA_HOME to a "
             f"CUDA {torch_major} toolkit to build DeepEP)")
         return
-    resolution = resolve(root, venv_hash, facts)
+    resolution = resolve(venv_hash, facts)
     marker = read_marker(root)
     entry = cfg.store("ep-kernels") / resolution.key
     cached_wheels = _wheels(entry)

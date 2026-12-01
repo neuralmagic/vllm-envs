@@ -78,9 +78,8 @@ class _Fixture(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.cache = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        self.cfg = Config(cache_dir=self.cache, platform="cuda")
-        self.enterContext(patch.object(precompiled, "cuda_version",
-                                       return_value="13.0"))
+        self.cfg = Config(cache_dir=self.cache, platform="cuda",
+                          compute_stack="cu130")
         self.enterContext(patch.object(precompiled, "user_overrides",
                                        return_value={}))
         self.repo = r = Repo(self.root)

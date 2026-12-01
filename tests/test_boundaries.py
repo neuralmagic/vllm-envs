@@ -75,12 +75,14 @@ BOUNDARIES = (
     ("816cc73a9be", "KV --system strip", fires("kv-installer-venv"), False, True),
     ("c9d33c60dcd", "FlashInfer default dependency",
      fires("flashinfer-jit-cache", files="full"), False, True),
-    ("29e4d2d42e1", "jit-cache still derived after download-kernels",
-     fires("flashinfer-jit-cache", files="full"), True, True),
     ("ba47bb5be1b", "flashinfer-cubin derived once off PyPI",
      fires("flashinfer-cubin", files="full"), False, True),
-    ("29e4d2d42e1", "flashinfer-cubin derived after leaving cuda.txt",
-     fires("flashinfer-cubin", files="full"), True, True),
+    ("44bf011f44", "FlashInfer 0.7 stops deriving cubin",
+     fires("flashinfer-cubin", files="full"), True, False),
+    ("44bf011f44", "FlashInfer 0.7 stops deriving jit-cache",
+     fires("flashinfer-jit-cache", files="full"), True, False),
+    ("44bf011f44", "FlashInfer 0.7 uses download-kernels",
+     fires("flashinfer-download-kernels", files="full"), False, True),
     ("90ba2f34b5a", "setup.py wheel path constants", fact("wheel_paths_declared"),
      False, True),
 )
@@ -119,7 +121,9 @@ class BoundaryCommitTest(unittest.TestCase):
             dest = Path(self.tmp.name) / rev.replace("^", "_parent")
             dest.mkdir()
             _extract(rev, dest)
-            self.trees[rev] = TreeFacts(dest, "cuda", "x86_64")
+            self.trees[rev] = TreeFacts(
+                dest, "cuda", None, "x86_64"
+            )
         return self.trees[rev]
 
     def test_boundaries(self):
@@ -142,13 +146,15 @@ class BoundaryCommitTest(unittest.TestCase):
                         patch("vllm_envs.deepep.cuda_version", return_value="13.0"):
                     run.return_value.stdout = ""
                     facts = self.facts_at(rev)
-                    bundle = resolve_extras(facts.root, "base", "venv")
+                    bundle = resolve_extras(
+                        facts, "base", "venv",
+                    )
                     self.assertEqual(bundle.deepep, facts.ep_supported)
                     if facts.ep_supported:
-                        resolve_deepep(facts.root, "venv")
+                        resolve_deepep("venv", facts)
                     else:
                         with self.assertRaises(RuntimeError):
-                            resolve_deepep(facts.root, "venv")
+                            resolve_deepep("venv", facts)
 
 
 if __name__ == "__main__":

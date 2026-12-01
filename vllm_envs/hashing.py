@@ -17,7 +17,7 @@ from pathlib import Path
 from shutil import which
 
 from . import rules
-from .config import DEFAULT_CACHE_DIR
+from .config import Config, DEFAULT_CACHE_DIR
 from .sitepkgs import dist_infos
 from .treefacts import ReqLayout, TreeFacts, facts_for
 from .util import run
@@ -32,6 +32,13 @@ def detect_platform() -> str:
     if which("rocminfo") or Path("/opt/rocm").is_dir():
         return "rocm"
     return "cpu"
+
+
+def facts_for_config(root: Path, cfg: Config) -> TreeFacts:
+    """Resolve tree facts using config overrides and host defaults."""
+    return facts_for(
+        root, cfg.platform or detect_platform(), cfg.compute_stack, cfg.python
+    )
 
 
 def _cuda_cache_file() -> Path:
@@ -84,13 +91,6 @@ def file_sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def requirements_layout(
-    root: Path, platform: str, with_test: bool = False,
-    facts: TreeFacts | None = None,
-) -> ReqLayout:
-    return (facts or facts_for(root, platform)).layout(with_test)
-
-
 def _derived_requirement_parts(files: list[Path], facts: TreeFacts) -> list[str]:
     """Venv-key parts of the rules that fire for these requirement files."""
     return rules.key_parts(facts.context(files), "venv")
@@ -110,21 +110,34 @@ class VenvKeys:
     base_hash: str
     full_hash: str
     layout: ReqLayout
-    facts: TreeFacts | None = None
+    compute_stack: str
+    python: str
+    facts: TreeFacts
+
+
+def require_compute_stack(facts: TreeFacts) -> str:
+    """Require a concrete stack where a consumer must key or select wheels."""
+    if (stack := facts.compute_stack) is None:
+        raise ValueError(
+            "cannot determine a concrete compute stack; set [core] "
+            "compute_stack or VE_COMPUTE_STACK to a non-auto value"
+        )
+    return stack
 
 
 def venv_keys(
-    root: Path, platform: str, python: str, with_test: bool = False,
-    cap: str = "minor", facts: TreeFacts | None = None,
+    facts: TreeFacts, python: str, with_test: bool = False,
+    cap: str = "minor",
 ) -> VenvKeys:
-    facts = facts or facts_for(root, platform)
+    root = facts.root
+    platform = facts.platform
     layout = facts.layout(with_test)
-    cuda = cuda_version() if platform == "cuda" else "n/a"
+    selected_compute_stack = require_compute_stack(facts)
     base_parts = [
         "v1",
         platform,
         python,
-        cuda,
+        f"compute-stack:{selected_compute_stack}",
         # cap="none" stays un-folded so pre-capping templates keep their keys
         *([f"cap:{cap}"] if cap != "none" else []),
         *(f"{p.name}:{file_sha256(p)}" for p in layout.build_files),
@@ -142,7 +155,8 @@ def venv_keys(
             [*layout.runtime_files, *layout.test_files], facts
         ),
     ]
-    return VenvKeys(base_hash, _sha(full_parts), layout, facts)
+    return VenvKeys(base_hash, _sha(full_parts), layout,
+                    selected_compute_stack, python, facts)
 
 
 # Several vLLM releases generate Marlin instantiations into csrc; they survive
@@ -343,10 +357,14 @@ def _build_environment_identity() -> str:
     return json.dumps(values, sort_keys=True, separators=(",", ":"))
 
 
-def build_key(root: Path, platform: str, python: str, venv: Path) -> str:
+def build_key(
+    facts: TreeFacts, python: str, venv: Path,
+) -> str:
     """Hash every input that can affect a reusable compiled vLLM wheel."""
+    root = facts.root
+    platform = facts.platform
     cuda = cuda_version() if platform == "cuda" else "n/a"
-    tree = worktree_content_hash(root, facts_for(root, platform).build_layer_paths)
+    tree = worktree_content_hash(root, facts.build_layer_paths)
     def venv_tool(name: str) -> str:
         candidate = venv / "bin" / name
         return str(candidate) if candidate.is_file() else name
@@ -377,10 +395,14 @@ def build_key(root: Path, platform: str, python: str, venv: Path) -> str:
     return _sha(parts)
 
 
-def build_paths_dirty(root: Path, paths: tuple[str, ...] | None = None) -> bool:
+def build_paths_dirty(
+    facts: TreeFacts,
+    paths: tuple[str, ...] | None = None,
+) -> bool:
     """True if the working tree is dirty for the given (build-layer) paths."""
+    root = facts.root
     if paths is None:
-        paths = facts_for(root, detect_platform()).build_layer_paths
+        paths = facts.build_layer_paths
     lines = run(
         ["git", "status", "--porcelain", "--untracked-files=all", "--", *paths],
         cwd=root,

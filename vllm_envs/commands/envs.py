@@ -11,7 +11,7 @@ from ..config import MARKER_NAME, Config
 from ..envsync import report_sync_failure, sync
 from ..extprojects import user_overrides
 from ..extras import resolve as resolve_vllm_extras
-from ..hashing import build_key, build_paths_dirty, detect_platform, venv_keys
+from ..hashing import build_key, build_paths_dirty, facts_for_config, venv_keys
 from ..hooks import init_env, install_hook
 from ..log import die, say, warn
 from ..registry import (
@@ -178,16 +178,21 @@ def cmd_list(cfg: Config, args) -> int:
 def cmd_status(cfg: Config, args) -> int:
     root = env_root_from_cwd()
     m = read_marker(root)
-    platform = cfg.platform or detect_platform()
-    keys = venv_keys(root, platform, cfg.python,
-                     with_test=cfg.with_test, cap=cfg.cap)
-    bhash = build_key(root, platform, cfg.python, root / ".venv")
+    facts = facts_for_config(root, cfg)
+    python = facts.python_version
+    keys = venv_keys(
+        facts, python,
+        with_test=cfg.with_test, cap=cfg.cap,
+    )
+    platform = facts.platform
+    bhash = build_key(facts, python, root / ".venv")
     head = git(["rev-parse", "--short", "HEAD"], cwd=root)
     overrides = user_overrides()
-    dirty = build_paths_dirty(root)
+    dirty = build_paths_dirty(facts)
 
     print(f"env:        {m.get('name', '?')} @ {head}  ({root})")
-    print(f"platform:   {platform} (python {cfg.python})")
+    print(f"platform:   {platform} (python {python})")
+    print(f"Compute stack: {keys.compute_stack}")
 
     def state(current: str | None, wanted: str) -> str:
         return "OK" if current == wanted else f"STALE (have {current or 'none'})"
@@ -221,7 +226,7 @@ def cmd_status(cfg: Config, args) -> int:
         print(f"test deps:  included ({rel})")
     else:
         print(f"test deps:  excluded ({'no test reqs found' if cfg.with_test else 'disabled'})")
-    fired = [f"{v['id']}@{v['rev']}" for v in rules.explain(keys.facts, cfg.with_test)
+    fired = [f"{v['id']}@{v['rev']}" for v in rules.explain(facts, cfg.with_test)
              if v["fired"]]
     print(f"rules:      {', '.join(fired) or 'none'}  (`ve rules` explains)")
     build_state = state(m.get("build_hash") or None, bhash)
@@ -240,7 +245,9 @@ def cmd_status(cfg: Config, args) -> int:
               f"({precompiled.describe(precompiled.relation(root, commit))})")
     if cfg.with_vllm_extras and platform == "cuda":
         try:
-            wanted_extras = resolve_vllm_extras(root, keys.base_hash, keys.full_hash).key
+            wanted_extras = resolve_vllm_extras(
+                facts, keys.base_hash, keys.full_hash
+            ).key
             print(
                 f"vLLM extras:{wanted_extras}  "
                 f"{state(m.get('vllm_extras_hash'), wanted_extras)}"

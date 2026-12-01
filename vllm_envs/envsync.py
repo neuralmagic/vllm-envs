@@ -12,7 +12,6 @@ from .attach import attach
 from .buildlayer import resolve_build
 from .config import Config, scratch_dir
 from .extras import sync_vllm_extras
-from .hashing import detect_platform
 from .locks import entry_lock
 from .log import error, say, warn
 from .util import git
@@ -75,9 +74,10 @@ def sync(cfg: Config, env_root: Path, fresh_venv: bool = False) -> None:
             venv, keys = resolve_venv(cfg, env_root, fresh=fresh_venv)
             res = resolve_build(cfg, env_root, venv)
             attach(cfg, env_root, venv, res)
-            platform = cfg.platform or detect_platform()
-            if cfg.with_vllm_extras and platform == "cuda":
-                sync_vllm_extras(cfg, env_root, venv, keys.base_hash, keys.full_hash)
+            if cfg.with_vllm_extras and keys.facts.platform == "cuda":
+                sync_vllm_extras(
+                    cfg, env_root, venv, keys.base_hash, keys.full_hash
+                )
             say(f"env consistent at {head}")
 
 

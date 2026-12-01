@@ -11,11 +11,11 @@ from . import rules
 from .config import Config
 from .deepep import resolve as resolve_deepep
 from .deepep import sync_deepep
-from .hashing import file_sha256
+from .hashing import facts_for_config, file_sha256
 from .log import say
 from .registry import read_marker, update_marker
 from .sitepkgs import dists_installed
-from .treefacts import KV_INSTALLER, facts_for
+from .treefacts import KV_INSTALLER, TreeFacts
 from .util import run_retrying_transient
 
 
@@ -30,14 +30,19 @@ class ExtrasResolution:
     deepep: bool = False
 
 
-def resolve(root: Path, base_hash: str, full_hash: str) -> ExtrasResolution:
+def resolve(
+    facts: TreeFacts,
+    base_hash: str, full_hash: str,
+) -> ExtrasResolution:
     """DeepEP builds only against torch/NCCL, which the base venv fixes, so it
     keys on base_hash: a requirements or test-lock change must not force a
     DeepEP/NVSHMEM rebuild. KV connectors install against the full venv."""
-    facts = facts_for(root, "cuda")
     parts = [f"venv={full_hash}"]
     if facts.ep_supported:
-        parts.append(f"ep={resolve_deepep(root, base_hash, facts).key}")
+        ep = resolve_deepep(
+            base_hash, facts=facts,
+        )
+        parts.append(f"ep={ep.key}")
     else:
         parts.append("ep=unsupported")
 
@@ -111,7 +116,8 @@ def sync_vllm_extras(
     cfg: Config, root: Path, venv: Path, base_hash: str, full_hash: str
 ) -> None:
     """Install vLLM's EP kernels and KV connectors as one supported bundle."""
-    resolution = resolve(root, base_hash, full_hash)
+    facts = facts_for_config(root, cfg)
+    resolution = resolve(facts, base_hash, full_hash)
     marker = read_marker(root)
     if marker.get("vllm_extras_hash") == resolution.key:
         wanted = []

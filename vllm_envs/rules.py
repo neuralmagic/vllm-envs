@@ -29,12 +29,11 @@ if TYPE_CHECKING:
 
 @dataclass(frozen=True)
 class Context:
-    """What rules are evaluated against: the platform, a tree's facts
-    (optional), and the requirement files a consumer is about to hash or
-    install."""
+    """What rules are evaluated against: the platform, tree facts, and the
+    requirement files a consumer is about to hash or install."""
 
     platform: str
-    facts: TreeFacts | None = None
+    facts: TreeFacts
     files: tuple[Path, ...] = ()
     _memo: dict = field(default_factory=dict, compare=False, repr=False)
 
@@ -108,8 +107,6 @@ class Fact(Pred):
     value: Any = _TRUTHY
 
     def holds(self, ctx: Context) -> bool:
-        if ctx.facts is None:
-            return False
         actual = getattr(ctx.facts, self.name)
         return bool(actual) if self.value is _TRUTHY else actual == self.value
 
@@ -178,6 +175,13 @@ class DerivedInstall(Effect):
     package: str
     version_of: str
     index: str
+    layer: str = "venv"
+
+
+@dataclass(frozen=True)
+class FlashInferDownloadKernels(Effect):
+    """Use FlashInfer's CLI to install matching cubin and JIT-cache wheels."""
+
     layer: str = "venv"
 
 

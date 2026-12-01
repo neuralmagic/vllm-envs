@@ -28,7 +28,9 @@ class PrecompiledFallbackIntegrationTest(unittest.TestCase):
             patch("vllm_envs.buildlayer.try_fetch_precompiled", return_value=None),
             patch("vllm_envs.buildlayer.editable.editable_present", return_value=True),
         ):
-            resolution = resolve_build(Config(cache_dir=root / "cache"), root, venv)
+            resolution = resolve_build(
+                Config(cache_dir=root / "cache", platform="cpu"), root, venv
+            )
 
         self.assertEqual(
             resolution,

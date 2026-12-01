@@ -6,10 +6,12 @@ import subprocess
 import time
 from pathlib import Path
 
-from . import rules, treefacts
+from . import rules
 from .config import Config, scratch_dir
 from .drift import TEMPLATE_FREEZE_NAME
-from .hashing import VenvKeys, detect_platform, venv_keys
+from .hashing import (
+    VenvKeys, facts_for_config, require_compute_stack, venv_keys,
+)
 from .locks import entry_lock
 from .log import say, warn
 from .registry import read_marker, update_marker
@@ -50,21 +52,10 @@ def uv_pip_install(venv: Path, args: list[str], env: dict | None = None) -> None
 _CAP_FALLBACK = {"minor": "major", "major": "none"}
 
 
-def _install_context(
-    keys: VenvKeys, platform: str, requirement_files: list[Path]
-) -> rules.Context:
-    facts = getattr(keys, "facts", None)
-    if facts is not None:
-        return facts.context(requirement_files)
-    return rules.Context(platform, files=tuple(requirement_files))
-
-
 def _torch_backend_args(ctx: rules.Context) -> list[str]:
-    if ctx.platform != "cuda":
-        return []
-    # uv's --torch-backend selects an index for torch packages only; rules'
-    # ExtraIndex effects cover auxiliary wheels (e.g. torchcodec+cu130).
-    args = ["--torch-backend=auto"]
+    # Pass the compute stack through to uv; rules' ExtraIndex effects cover
+    # auxiliary wheels (e.g. torchcodec+cu130).
+    args = [f"--torch-backend={require_compute_stack(ctx.facts)}"]
     found = rules.effects(ctx, rules.ExtraIndex)
     strategies = sorted({e.strategy for _, e in found if e.strategy})
     for strategy in strategies:
@@ -99,11 +90,27 @@ def _torch_cuda_variant(venv: Path) -> str:
     return "".join(match.groups())
 
 
-def _derived_installs(venv: Path, ctx: rules.Context) -> None:
-    """Install packages rules derive from installed versions (DerivedInstall),
-    e.g. flashinfer-jit-cache matching flashinfer-python and torch's CUDA."""
+def _install_flashinfer_kernels(venv: Path) -> None:
+    """Run FlashInfer's kernel installer for releases that provide it."""
+    python = str(venv / "bin" / "python")
+    command = [python, "-m", "flashinfer", "download-kernels"]
+    env = {"FLASHINFER_DISABLE_VERSION_CHECK": "1"}
+    run_retrying_transient(
+        command,
+        "FlashInfer download-kernels",
+        env=env,
+        stream_prefix="[ve]   [flashinfer] ",
+    )
+
+
+def _apply_install_effects(venv: Path, ctx: rules.Context) -> None:
+    """Apply post-resolution package install effects for this venv layer."""
+    if rules.effects(ctx, rules.FlashInferDownloadKernels):
+        _install_flashinfer_kernels(venv)
+
+    effects = rules.effects(ctx, rules.DerivedInstall)
     variant = None
-    for _, effect in rules.effects(ctx, rules.DerivedInstall):
+    for _, effect in effects:
         version = _installed_version(venv, effect.version_of)
         variant = variant or _torch_cuda_variant(venv)
         uv_pip_install(
@@ -124,14 +131,14 @@ class ResolutionError(subprocess.CalledProcessError):
 
 def _install_reqs(
     cfg: Config, keys: VenvKeys, venv: Path, requirement_files: list[Path],
-    platform: str, cap_dest: Path,
+    cap_dest: Path,
 ) -> str:
     """Install requirements with cap constraints, walking down the fallback
     chain (minor → major → none) when caps make resolution unsatisfiable —
     stale floors (e.g. tokenizers>=0.21 vs transformers needing >=0.22) can
     conflict under tight caps. Returns the cap mode the
     install succeeded with."""
-    ctx = _install_context(keys, platform, requirement_files)
+    ctx = keys.facts.context(requirement_files)
     derived_requirements = sorted(
         {e.spec for _, e in rules.effects(ctx, rules.AddReq, layer="venv")}
     )
@@ -166,7 +173,7 @@ def _install_reqs(
             *override_args,
             # Only the files being installed: they are what this layer's key
             # hashes (the base venv must not depend on the test lock).
-            *_torch_backend_args(_install_context(keys, platform, requirement_files)),
+            *_torch_backend_args(ctx),
         ]
         # Resolve first so only an unsatisfiable set reaches the split-pass
         # fallback in _install_req_groups. Caps are a heuristic, so any
@@ -198,13 +205,13 @@ def _install_reqs(
             warn(f"venv layer: install failed under cap={mode} → trying cap={nxt}")
             mode = nxt
             continue
-        _derived_installs(venv, ctx)
+        _apply_install_effects(venv, ctx)
         return mode
 
 
 def _install_req_groups(
     cfg: Config, keys: VenvKeys, venv: Path, groups: list[list[Path]],
-    platform: str, cap_dest: Path,
+    cap_dest: Path,
 ) -> dict:
     """Install requirement groups in one resolve, falling back to one pass per
     group when their pins cannot hold simultaneously.
@@ -221,7 +228,7 @@ def _install_req_groups(
     if not files:
         return {}
     try:
-        return {"cap": _install_reqs(cfg, keys, venv, files, platform, cap_dest),
+        return {"cap": _install_reqs(cfg, keys, venv, files, cap_dest),
                 "split_passes": False}
     except ResolutionError:
         groups = [group for group in groups if group]
@@ -229,7 +236,7 @@ def _install_req_groups(
             raise
         warn("requirement files cannot be resolved together → installing them "
              "in separate passes (later files win where they overlap)")
-    caps = [_install_reqs(cfg, keys, venv, group, platform, cap_dest)
+    caps = [_install_reqs(cfg, keys, venv, group, cap_dest)
             for group in groups]
     return {"cap": caps, "split_passes": True}
 
@@ -241,7 +248,7 @@ def template_freeze(entry: Path) -> list[str]:
     return f.read_text().splitlines()
 
 
-def ensure_base_template(cfg: Config, keys: VenvKeys, platform: str) -> Path:
+def ensure_base_template(cfg: Config, keys: VenvKeys) -> Path:
     entry = cfg.store("venvs-base") / keys.base_hash
     with entry_lock(entry):
         if (entry / ".complete").exists():
@@ -251,12 +258,13 @@ def ensure_base_template(cfg: Config, keys: VenvKeys, platform: str) -> Path:
         say(f"venv base layer: cache MISS ({keys.base_hash}) — installing torch/build deps")
         if entry.exists():
             shutil.rmtree(entry)
-        run(["uv", "venv", "--python", cfg.python, str(entry)])
+        run(["uv", "venv", "--python", keys.python, str(entry)])
         requirement_files = keys.layout.build_files
         cap_used = None
         if requirement_files:
-            cap_used = _install_reqs(cfg, keys, entry, requirement_files,
-                                     platform, entry / "constraints.txt")
+            cap_used = _install_reqs(
+                cfg, keys, entry, requirement_files, entry / "constraints.txt"
+            )
         (entry / ".complete").touch()
         write_meta(entry, {"kind": "venv-base", "hash": keys.base_hash,
                            "cap": cap_used})
@@ -264,14 +272,14 @@ def ensure_base_template(cfg: Config, keys: VenvKeys, platform: str) -> Path:
     return entry
 
 
-def ensure_full_template(cfg: Config, keys: VenvKeys, platform: str) -> Path:
+def ensure_full_template(cfg: Config, keys: VenvKeys) -> Path:
     entry = cfg.store("venvs") / keys.full_hash
     with entry_lock(entry):
         if (entry / ".complete").exists():
             say(f"venv full layer: cache HIT ({keys.full_hash})")
             touch_last_used(entry)
             return entry
-        base = ensure_base_template(cfg, keys, platform)
+        base = ensure_base_template(cfg, keys)
         meta = read_meta(entry)
         resumable = (
             entry.is_dir()
@@ -309,7 +317,7 @@ def ensure_full_template(cfg: Config, keys: VenvKeys, platform: str) -> Path:
             install = _install_req_groups(
                 cfg, keys, entry,
                 [keys.layout.test_files, keys.layout.runtime_files],
-                platform, entry / "constraints.txt",
+                entry / "constraints.txt",
             )
             attempt["stage"] = "recording installed packages"
             write_meta(entry, attempt)
@@ -336,9 +344,11 @@ def ensure_full_template(cfg: Config, keys: VenvKeys, platform: str) -> Path:
 
 def resolve_venv(cfg: Config, env_root: Path, fresh: bool = False) -> tuple[Path, VenvKeys]:
     """Ensure env_root/.venv matches the worktree's requirements."""
-    platform = cfg.platform or detect_platform()
-    keys = venv_keys(env_root, platform, cfg.python,
-                     with_test=cfg.with_test, cap=cfg.cap)
+    facts = facts_for_config(env_root, cfg)
+    keys = venv_keys(
+        facts, facts.python_version,
+        with_test=cfg.with_test, cap=cfg.cap,
+    )
     venv = env_root / ".venv"
     marker = read_marker(env_root)
     current = marker.get("venv_full_hash")
@@ -353,11 +363,11 @@ def resolve_venv(cfg: Config, env_root: Path, fresh: bool = False) -> tuple[Path
             # keeping agent divergence (debug prints, extra packages).
             say(f"venv layer: requirements changed → top-up install into env venv "
                 f"({current} → {keys.full_hash})")
-            template = ensure_full_template(cfg, keys, platform)
+            template = ensure_full_template(cfg, keys)
             _install_req_groups(
                 cfg, keys, venv,
                 [keys.layout.test_files, keys.layout.runtime_files],
-                platform, scratch_dir(env_root, create=True) / "constraints.txt",
+                scratch_dir(env_root, create=True) / "constraints.txt",
             )
             _uninstall_removed_deps(env_root, venv, template)
             update_marker(env_root, venv_full_hash=keys.full_hash, venv_base_hash=keys.base_hash)
@@ -368,7 +378,7 @@ def resolve_venv(cfg: Config, env_root: Path, fresh: bool = False) -> tuple[Path
         else:
             warn(f"replacing unmanaged venv at {venv} with a ve-managed clone")
 
-    template = ensure_full_template(cfg, keys, platform)
+    template = ensure_full_template(cfg, keys)
     if venv.exists():
         shutil.rmtree(venv)
     t0 = time.time()

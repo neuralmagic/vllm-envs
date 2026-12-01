@@ -9,7 +9,7 @@ from pathlib import Path
 from . import editable
 from .config import Config, scratch_dir
 from .extprojects import src_dir_env, user_overrides
-from .hashing import build_key, build_paths_dirty, detect_platform
+from .hashing import build_key, build_paths_dirty, facts_for_config
 from .locks import entry_lock
 from .log import say, warn
 from .precompiled import try_fetch_precompiled
@@ -129,10 +129,10 @@ def _build_wheel(
 
 
 def resolve_build(cfg: Config, env_root: Path, venv: Path) -> BuildResolution:
-    platform = cfg.platform or detect_platform()
-    bhash = build_key(env_root, platform, cfg.python, venv)
+    facts = facts_for_config(env_root, cfg)
+    bhash = build_key(facts, facts.python_version, venv)
     overrides = user_overrides()
-    dirty = build_paths_dirty(env_root)
+    dirty = build_paths_dirty(facts)
     marker = read_marker(env_root)
 
     if overrides:
