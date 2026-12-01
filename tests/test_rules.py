@@ -158,12 +158,24 @@ class RequirementRulesTest(TreeCase):
         )
         self.assertEqual(rules.key_parts(ctx, "venv"), [])
 
-    def test_flashinfer_jit_cache_is_derived_on_cuda_only(self):
-        files = {"requirements/cuda.txt": "flashinfer-python==0.6.13\n"}
-        for platform, expected in (("cuda", 1), ("rocm", 0)):
-            facts = self.facts(files, platform)
-            ctx = facts.context([facts.root / "requirements/cuda.txt"])
-            self.assertEqual(len(rules.effects(ctx, rules.DerivedInstall)), expected)
+    def test_flashinfer_kernel_effects_are_cuda_only(self):
+        # The version transition is covered by the historical pin boundary.
+        # Here, exercise both installer paths against CUDA and ROCm contexts.
+        for version in ("0.6.18.post1", "0.7.0"):
+            files = {
+                "requirements/cuda.txt": f"flashinfer-python=={version}\n"
+            }
+            for platform in ("cuda", "rocm"):
+                with self.subTest(version=version, platform=platform):
+                    facts = self.facts(files, platform)
+                    ctx = facts.context([facts.root / "requirements/cuda.txt"])
+                    effects = [
+                        *rules.effects(ctx, rules.DerivedInstall),
+                        *rules.effects(ctx, rules.FlashInferDownloadKernels),
+                    ]
+                    keys = rules.key_parts(ctx, "venv")
+                    self.assertEqual(bool(effects), platform == "cuda")
+                    self.assertEqual(bool(keys), platform == "cuda")
 
     def test_req_predicate_floors(self):
         facts = self.facts({"r.txt": "a==1.4.2\nb>=2\nc\n"})
@@ -183,7 +195,7 @@ class RequirementRulesTest(TreeCase):
         lay = facts.layout()
         self.assertEqual(_derived_requirement_parts(lay.build_files, facts), [])
         self.assertEqual(_derived_requirement_parts(lay.runtime_files, facts),
-                         ["rule:flashinfer-jit-cache@1"])
+                         ["rule:flashinfer-jit-cache@2"])
         keys = venv_keys(facts, "3.12")
         self.assertEqual(keys.compute_stack, "cu132")
 
@@ -375,7 +387,7 @@ class RulesCommandTest(TreeCase):
                 Config(platform="cuda", with_test=True, compute_stack="cu132"),
                 SimpleNamespace(path=str(root), json=False),
             )
-        self.assertIn("flashinfer-jit-cache@1  keys: venv-full", out.getvalue())
+        self.assertIn("flashinfer-jit-cache@2  keys: venv-full", out.getvalue())
         self.assertIn("not firing:", out.getvalue())
 
 

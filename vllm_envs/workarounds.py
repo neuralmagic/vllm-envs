@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 from .rules import (
-    AddReq, DerivedInstall, ExtraIndex, Fact, OverrideReq, PatchSource,
-    Platform, Req, Rule,
+    AddReq, DerivedInstall, ExtraIndex, Fact, FlashInferDownloadKernels,
+    OverrideReq, PatchSource, Platform, Req, Rule,
 )
 
 RULES: tuple[Rule, ...] = (
@@ -26,20 +26,28 @@ RULES: tuple[Rule, ...] = (
          when=(Platform("cuda"),),
          then=(ExtraIndex(r"\+cu(\d+)", "https://download.pytorch.org/whl/cu{0}",
                           strategy="unsafe-best-match"),)),
-    Rule("flashinfer-jit-cache", 1,
+    Rule("flashinfer-jit-cache", 2,
          "c9d33c60dcd (#26443) made FlashInfer a default CUDA dependency; "
-         "vLLM's image adds the matching flashinfer-jit-cache (via `flashinfer "
-         "download-kernels` since 29e4d2d42e1 #58765)",
-         when=(Platform("cuda"), Req("flashinfer-python")),
+         "install its matching JIT-cache wheel directly until FlashInfer 0.7.0",
+         when=(Platform("cuda"),
+               Req("flashinfer-python", "<0.7.0")),
          then=(DerivedInstall("flashinfer-jit-cache", "flashinfer-python",
                               "https://flashinfer.ai/whl/cu{cuda_variant}"),)),
-    Rule("flashinfer-cubin", 1,
+    Rule("flashinfer-cubin", 2,
          "flashinfer-cubin left PyPI at 0.6.14 (ba47bb5be1b #47669) and "
-         "requirements/cuda.txt at 29e4d2d42e1 (#58765); vLLM's image installs "
-         "it with `flashinfer download-kernels`. A no-op while still pinned",
-         when=(Platform("cuda"), Req("flashinfer-python", ">=0.6.14")),
+         "requirements/cuda.txt at 29e4d2d42e1 (#58765); install it directly "
+         "from the flat index until FlashInfer 0.7.0",
+         when=(Platform("cuda"),
+               Req("flashinfer-python", ">=0.6.14"),
+               Req("flashinfer-python", "<0.7.0")),
          then=(DerivedInstall("flashinfer-cubin", "flashinfer-python",
                               "https://flashinfer.ai/whl"),)),
+    Rule("flashinfer-download-kernels", 1,
+         "FlashInfer 0.7.0 introduced `download-kernels` to install matching "
+         "cubin and JIT-cache wheels with uv",
+         when=(Platform("cuda"),
+               Req("flashinfer-python", ">=0.7.0")),
+         then=(FlashInferDownloadKernels(),)),
 
     # vLLM extras.
     Rule("deepep-nccl-override", 1,

@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import call, patch
+from unittest.mock import patch
 
 from vllm_envs import rules
 from vllm_envs.config import Config
@@ -16,7 +16,7 @@ from vllm_envs.store import write_meta
 from vllm_envs.treefacts import TreeFacts
 from vllm_envs.venvlayer import (
     ResolutionError,
-    _derived_installs,
+    _apply_install_effects,
     _install_req_groups,
     _install_reqs,
     ensure_full_template,
@@ -95,7 +95,7 @@ class CompatibilityRulesTest(unittest.TestCase):
         self.assertEqual(compatibility_requirements([requirements]), [])
         parts = self.key_parts(requirements)
         self.assertIn("rule:flashinfer-0.6.15-cuda-pathfinder@1", parts)
-        self.assertIn("rule:flashinfer-jit-cache@1", parts)
+        self.assertIn("rule:flashinfer-jit-cache@2", parts)
 
     def test_flashinfer_rule_requires_a_stale_pathfinder_declaration(self):
         for pathfinder in (None, "1.5.4", "1.6.0"):
@@ -134,7 +134,7 @@ class CompatibilityRulesTest(unittest.TestCase):
         with (
             patch("vllm_envs.venvlayer.uv_pip_install") as uv_pip,
             patch("vllm_envs.venvlayer.run_retrying_transient"),
-            patch("vllm_envs.venvlayer._derived_installs"),
+            patch("vllm_envs.venvlayer._apply_install_effects"),
         ):
             _install_reqs(
                 SimpleNamespace(cap="none"),
@@ -165,7 +165,7 @@ class CompatibilityRulesTest(unittest.TestCase):
             patch("vllm_envs.venvlayer.uv_pip_install",
                   side_effect=install_effect) as uv_pip,
             patch("vllm_envs.venvlayer.run_retrying_transient"),
-            patch("vllm_envs.venvlayer._derived_installs"),
+            patch("vllm_envs.venvlayer._apply_install_effects"),
             contextlib.redirect_stderr(io.StringIO()),
         ):
             mode = _install_reqs(SimpleNamespace(cap="minor"), keys,
@@ -200,57 +200,61 @@ class CompatibilityRulesTest(unittest.TestCase):
         self.assertEqual(rules.key_parts(ctx, "venv", (rule,)), ["rule:example@1"])
 
 
-class FlashInferJitCacheTest(unittest.TestCase):
-    def test_required_flashinfer_installs_matching_cuda_jit_cache(self):
+class FlashInferKernelInstallTest(unittest.TestCase):
+    def _venv_and_context(self, version):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         requirements = root / "cuda.txt"
-        requirements.write_text("flashinfer-python==0.6.13\n")
-        venv = root / ".venv"
+        requirements.write_text(f"flashinfer-python=={version}\n")
+        return root / ".venv", rule_context([requirements])
+
+    def test_pre_070_installs_matching_kernel_wheels(self):
+        venv, ctx = self._venv_and_context("0.6.18.post1")
 
         with (
             patch(
-                "vllm_envs.venvlayer.run",
-                side_effect=[
-                    SimpleNamespace(stdout="Version: 0.6.13\n"),
-                    SimpleNamespace(stdout="13.0\n"),
-                ],
-            ) as run,
+                "vllm_envs.venvlayer._installed_version",
+                return_value="0.6.18.post1",
+            ) as installed_version,
+            patch(
+                "vllm_envs.venvlayer._torch_cuda_variant",
+                return_value="130",
+            ) as torch_cuda_variant,
             patch("vllm_envs.venvlayer.uv_pip_install") as uv_pip,
         ):
-            _derived_installs(
-                venv, rule_context([requirements])
-            )
+            _apply_install_effects(venv, ctx)
 
+        self.assertEqual(installed_version.call_count, 2)
+        installed_version.assert_called_with(venv, "flashinfer-python")
+        torch_cuda_variant.assert_called_once_with(venv)
         self.assertEqual(
-            run.call_args_list,
             [
-                call(
-                    [
-                        "uv",
-                        "pip",
-                        "show",
-                        "--python",
-                        str(venv / "bin" / "python"),
-                        "flashinfer-python",
-                    ]
-                ),
-                call(
-                    [
-                        str(venv / "bin" / "python"),
-                        "-c",
-                        "import torch; print(torch.version.cuda or '')",
-                    ]
-                ),
+                (call.args[1][0], call.args[1][-1])
+                for call in uv_pip.call_args_list
+            ],
+            [
+                ("flashinfer-jit-cache==0.6.18.post1",
+                 "https://flashinfer.ai/whl/cu130"),
+                ("flashinfer-cubin==0.6.18.post1",
+                 "https://flashinfer.ai/whl"),
             ],
         )
-        uv_pip.assert_called_once_with(
-            venv,
+
+    def test_flashinfer_070_uses_download_kernels(self):
+        venv, ctx = self._venv_and_context("0.7.0")
+
+        with patch("vllm_envs.venvlayer.run_retrying_transient") as run_retrying:
+            _apply_install_effects(venv, ctx)
+
+        run_retrying.assert_called_once_with(
             [
-                "flashinfer-jit-cache==0.6.13",
-                "--no-deps",
-                "--index-url",
-                "https://flashinfer.ai/whl/cu130",
+                str(venv / "bin" / "python"),
+                "-m",
+                "flashinfer",
+                "download-kernels",
             ],
+            "FlashInfer download-kernels",
+            env={"FLASHINFER_DISABLE_VERSION_CHECK": "1"},
+            stream_prefix="[ve]   [flashinfer] ",
         )
 
     def test_uv_install_retries_index_rate_limits(self):

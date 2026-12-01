@@ -185,12 +185,12 @@ With `test = true` (the default) the `venvs/` layer also installs vLLM's test
 dependencies (`pytest`, `lm-eval`, ...), cached and reflink-shared like the rest;
 set `test = false` (or `VE_WITH_TEST=0`) to keep envs lean.
 
-When a CUDA vLLM checkout requires `flashinfer-python`, `ve` also installs the
-matching `flashinfer-jit-cache` wheel from FlashInfer's CUDA-specific index
-(rule `flashinfer-jit-cache`) and, from flashinfer 0.6.14, the matching
-`flashinfer-cubin` (rule `flashinfer-cubin`), mirroring what
-`flashinfer download-kernels` does in vLLM's image. These derived
-dependencies have no opt-out.
+When a CUDA vLLM checkout requires `flashinfer-python`, `ve` installs the
+matching precompiled FlashInfer kernels. For FlashInfer 0.7.0 and newer, it
+uses `download-kernels` to install both matching kernel wheels. For older
+releases, it installs the JIT-cache wheel directly; it also installs the cubin
+wheel directly for versions 0.6.14 through 0.6.18, when that package left PyPI.
+These derived dependencies have no opt-out.
 
 CUDA environments install the vLLM extras bundle by default using the
 checkout's `tools/ep_kernels/install_python_libraries.sh` and
@@ -221,7 +221,7 @@ Everything `ve` does differently for some vLLM commits lives in two places:
   (declared in the requirement files being hashed/installed; spec `""`,
   `">=X"` or `"<X"` on the declared minimum), `Platform`, and
   `Fact(name[, value])`. Effects: `AddReq`, `OverrideReq`, `ExtraIndex`,
-  `DerivedInstall` and `PatchSource`.
+  `DerivedInstall`, `FlashInferDownloadKernels` and `PatchSource`.
 
 A rule that fires contributes `rule:<id>@<rev>` to the cache key of each
 layer it changes (`venv-base`/`venv-full`, `ep`, `kv`), so bumping `rev`

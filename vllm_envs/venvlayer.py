@@ -90,11 +90,27 @@ def _torch_cuda_variant(venv: Path) -> str:
     return "".join(match.groups())
 
 
-def _derived_installs(venv: Path, ctx: rules.Context) -> None:
-    """Install packages rules derive from installed versions (DerivedInstall),
-    e.g. flashinfer-jit-cache matching flashinfer-python and torch's CUDA."""
+def _install_flashinfer_kernels(venv: Path) -> None:
+    """Run FlashInfer's kernel installer for releases that provide it."""
+    python = str(venv / "bin" / "python")
+    command = [python, "-m", "flashinfer", "download-kernels"]
+    env = {"FLASHINFER_DISABLE_VERSION_CHECK": "1"}
+    run_retrying_transient(
+        command,
+        "FlashInfer download-kernels",
+        env=env,
+        stream_prefix="[ve]   [flashinfer] ",
+    )
+
+
+def _apply_install_effects(venv: Path, ctx: rules.Context) -> None:
+    """Apply post-resolution package install effects for this venv layer."""
+    if rules.effects(ctx, rules.FlashInferDownloadKernels):
+        _install_flashinfer_kernels(venv)
+
+    effects = rules.effects(ctx, rules.DerivedInstall)
     variant = None
-    for _, effect in rules.effects(ctx, rules.DerivedInstall):
+    for _, effect in effects:
         version = _installed_version(venv, effect.version_of)
         variant = variant or _torch_cuda_variant(venv)
         uv_pip_install(
@@ -189,7 +205,7 @@ def _install_reqs(
             warn(f"venv layer: install failed under cap={mode} → trying cap={nxt}")
             mode = nxt
             continue
-        _derived_installs(venv, ctx)
+        _apply_install_effects(venv, ctx)
         return mode
 
 

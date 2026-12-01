@@ -178,6 +178,13 @@ class DerivedInstall(Effect):
     layer: str = "venv"
 
 
+@dataclass(frozen=True)
+class FlashInferDownloadKernels(Effect):
+    """Use FlashInfer's CLI to install matching cubin and JIT-cache wheels."""
+
+    layer: str = "venv"
+
+
 # --------------------------------------------------------------------------
 # Rules
 # --------------------------------------------------------------------------
